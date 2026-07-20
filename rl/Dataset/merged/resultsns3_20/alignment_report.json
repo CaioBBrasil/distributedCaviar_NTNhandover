@@ -1,0 +1,132 @@
+{
+  "expected_ue_count": 20,
+  "expected_ues": [
+    "tn0",
+    "tn1",
+    "tn2",
+    "tn3",
+    "tn4",
+    "tn5",
+    "tn6",
+    "tn7",
+    "tn8",
+    "tn9",
+    "tn10",
+    "tn11",
+    "tn12",
+    "tn13",
+    "tn14",
+    "tn15",
+    "tn16",
+    "tn17",
+    "tn18",
+    "tn19"
+  ],
+  "expected_candidates_per_ue": null,
+  "pathloss_timestamps": 133,
+  "ue_position_timestamps": 133,
+  "sat_position_timestamps": 133,
+  "valid_pathloss_timestamps": 133,
+  "valid_ue_position_timestamps": 130,
+  "valid_sat_position_timestamps": 133,
+  "aligned_timestamps": 130,
+  "pathloss_drop_examples": [],
+  "ue_position_drop_examples": [
+    {
+      "timestamp_key": 1762352424.890777,
+      "missing_ues": [
+        "tn12",
+        "tn13",
+        "tn14",
+        "tn15"
+      ],
+      "extra_ues": [],
+      "node_count": 16
+    },
+    {
+      "timestamp_key": 1762352425.9026,
+      "missing_ues": [
+        "tn12",
+        "tn13",
+        "tn14",
+        "tn15"
+      ],
+      "extra_ues": [],
+      "node_count": 16
+    },
+    {
+      "timestamp_key": 1762352426.91369,
+      "missing_ues": [
+        "tn12",
+        "tn13",
+        "tn14",
+        "tn15",
+        "tn16",
+        "tn17",
+        "tn18",
+        "tn19"
+      ],
+      "extra_ues": [],
+      "node_count": 12
+    }
+  ],
+  "raw_line_counts": {
+    "output_Groundkpis.json": 0,
+    "output_Satkpis.json": 0,
+    "output_Satpathloss.json": 63803,
+    "output_ground_positions.json": 0,
+    "output_sat_positions.json": 659,
+    "output_ue_positions.json": 661
+  },
+  "output_line_counts": {
+    "output_Satpathloss.json": 62400,
+    "output_ue_positions.json": 130,
+    "output_sat_positions.json": 130
+  },
+  "timestamp_precision": 6,
+  "require_sat_positions": true,
+  "input_files": {
+    "output_Groundkpis.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_Groundkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_Groundkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_Groundkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_Groundkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_Groundkpis.json"
+    ],
+    "output_Satkpis.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_Satkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_Satkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_Satkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_Satkpis.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_Satkpis.json"
+    ],
+    "output_Satpathloss.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_Satpathloss.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_Satpathloss.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_Satpathloss.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_Satpathloss.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_Satpathloss.json"
+    ],
+    "output_ground_positions.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_ground_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_ground_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_ground_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_ground_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_ground_positions.json"
+    ],
+    "output_sat_positions.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_sat_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_sat_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_sat_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_sat_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_sat_positions.json"
+    ],
+    "output_ue_positions.json": [
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_0/output_ue_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_1/output_ue_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_2/output_ue_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_3/output_ue_positions.json",
+      "machine1_core_ns3/use_case/handover/modules/ns3/ns-3-dev/Dataset/raw/resultsns3_20/instance_4/output_ue_positions.json"
+    ]
+  }
+}

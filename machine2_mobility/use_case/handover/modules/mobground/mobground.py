@@ -360,6 +360,7 @@ class GroundMobilityModule(BaseModule):
                     vel_xyz=vel_xyz,
                     skyfield_ctx=skyfield_ctx,
                 )
+               
 
                 sat_pose = {
                     sat_name: [float(x), float(y), float(z)]
@@ -584,7 +585,7 @@ class GroundMobilityModule(BaseModule):
                         min_elevation_deg=self.min_elevation_deg,
                         current_elevation=float(elev),
                     )
-
+                
                 self._set_cached_rvt(ue_name, sat_name, rvt_s)
                 rvts.append(rvt_s)
             return rvts
