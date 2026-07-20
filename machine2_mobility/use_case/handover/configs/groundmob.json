@@ -1,0 +1,39 @@
+{
+  "module": {
+    "name": "groundmob",
+    "id": "groundmob-01",
+    "enabled": true,
+    "message": {
+      "publish": [
+        "ground.message.position",
+        "ground.message.velocity",
+        "ground.message.grafana",
+        "ground.message.enu"
+      ],
+      "subscribe": []
+    }
+  },
+  "ground_nodes": {
+    "origin": {
+      "lat_deg": 32,
+      "lon_deg": 80,
+      "alt_m": 25
+    },
+    "area": {
+      "width_m": 230000,
+      "height_m": 17100
+    },
+    "num_nodes": 20,
+    "speed_mps": 20.0,
+
+    "candidate_count": 24,
+
+    "visibility": {
+      "rvt_method": "skyfield",
+      "tle_file": "/home/lasse/Documents/use_case1/use_case/hybrid_communication/starlinltle.txt",
+      "min_elevation_deg": 30.0,
+      "rvt_search_horizon_s": 1800.0,
+      "fallback_to_linear_rvt": false
+    }
+  }
+}
