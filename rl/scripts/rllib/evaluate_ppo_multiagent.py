@@ -59,9 +59,14 @@ from ray.rllib.models import ModelCatalog
 from ray.rllib.policy.policy import PolicySpec
 from ray.tune.registry import register_env
 
-from ilcho_env.cases import CASE_PROFILES, default_env_config, get_case_profile
-from ilcho_env.rllib_env import RLLibILCHOMultiAgentEnv
-from ilcho_env.rllib_model import TorchMaskedMLP
+from ilcho_env.paper.config import default_env_config as paper_default_env_config
+from ilcho_env.paper.config import get_case_profile as get_paper_profile
+from ilcho_env.paper.rllib_env import PaperRLLibMultiAgentEnv
+from ilcho_env.proposed.config import CASE_PROFILES
+from ilcho_env.proposed.config import default_env_config as proposed_default_env_config
+from ilcho_env.proposed.config import get_case_profile as get_proposed_profile
+from ilcho_env.proposed.rllib_env import RLLibILCHOMultiAgentEnv
+from ilcho_env.proposed.rllib_model import TorchMaskedMLP
 
 
 ENV_NAME = "ilcho_multiagent_eval_sweep_v1"
@@ -69,6 +74,7 @@ POLICY_ID = "shared_ppo"
 
 EVENT_KEYS = (
     "preparation_changed",
+    "preparation_cancelled",
     "prepared_target_expired",
     "desired_handover",
     "cho_execution_attempt",
@@ -87,6 +93,20 @@ EVENT_KEYS = (
 )
 
 REWARD_COMPONENT_KEYS = (
+    "total",
+    "service",
+    "q_before",
+    "q_after",
+    "delta_q",
+    "effective_ho_gain",
+    "ho_gain",
+    "ho_cost",
+    "rescue",
+    "rescue_bonus",
+    "hof_cost",
+    "outage_cost",
+    "invalid_action_cost",
+    # Legacy keys retained for old checkpoints/results.
     "reward_total",
     "q_serving",
     "q_prepared",
@@ -104,7 +124,14 @@ REWARD_COMPONENT_KEYS = (
     "invalid_cost_term",
 )
 
-_REGISTERED = False
+ALL_CASES = (*CASE_PROFILES, "paper")
+_REGISTERED_CASES: set[str] = set()
+
+
+def case_components(case: str):
+    if case == "paper":
+        return get_paper_profile("paper"), paper_default_env_config("paper"), PaperRLLibMultiAgentEnv
+    return get_proposed_profile(case), proposed_default_env_config(case), RLLibILCHOMultiAgentEnv
 
 
 @dataclass
@@ -196,18 +223,28 @@ def normalise_transition(
         "agent": info.get("agent"),
         "time_idx": info.get("transition_time_idx", info.get("time_idx")),
         "timestamp": info.get("transition_time", info.get("decision_time")),
+        "decision_time_idx": info.get("decision_time_idx"),
+        "decision_timestamp": info.get("decision_timestamp", info.get("decision_time")),
+        "transition_time_idx": info.get("transition_time_idx"),
+        "transition_timestamp": info.get("transition_time"),
         "action": _json_safe(action),
         "raw_action_env": info.get("raw_action"),
         "quantized_action_env": info.get("quantized_action"),
         "action_mode": info.get("action_mode"),
         "action_space_type": info.get("action_space_type"),
         "reward_returned": reward_returned,
-        "individual_reward": info.get("individual_reward"),
+        "individual_reward": info.get("individual_reward", info.get("reward_individual")),
         "global_reward": info.get("global_reward"),
+        "serving_before": info.get("serving_before"),
+        "serving_after": info.get("serving_after", info.get("serving_sat")),
+        "prepared_before": info.get("prepared_before"),
         "serving_sat": info.get("serving_sat"),
         "prepared_target": info.get("prepared_target"),
         "selected_target": info.get("selected_target"),
-        "execution_reason": info.get("execution_reason"),
+        "execution_type": info.get("execution_type"),
+        "execution_result": info.get("execution_result"),
+        "execution_reason": info.get("execution_reason", info.get("execution_failure_reason")),
+        "execution_failure_reason": info.get("execution_failure_reason"),
         "d_target_m": info.get("d_target_m"),
         "d_serving_m": info.get("d_serving_m"),
         "serving_esbps": info.get("serving_esbps"),
@@ -215,6 +252,8 @@ def normalise_transition(
         "serving_elevation_deg": info.get("serving_elevation_deg"),
         "serving_distance_m": info.get("serving_distance_m"),
         "serving_load_ratio": info.get("serving_load_ratio"),
+        "action_mask": json.dumps(_json_safe(info.get("action_mask")), separators=(",", ":")),
+        "sat_load": json.dumps(_json_safe(info.get("sat_load", {})), separators=(",", ":")),
         **_flatten_reward_components("reward_component_", info.get("reward_components")),
     }
     for key in EVENT_KEYS:
@@ -487,10 +526,10 @@ def _parse_seed_from_path(path: Path, env_config: Dict[str, Any]) -> int:
 
 def _case_from_path(path: Path, env_config: Dict[str, Any]) -> Optional[str]:
     case = env_config.get("case")
-    if isinstance(case, str) and case in CASE_PROFILES:
+    if isinstance(case, str) and case in ALL_CASES:
         return case
     for part in reversed(path.parts):
-        if part in CASE_PROFILES:
+        if part in ALL_CASES:
             return part
     return None
 
@@ -643,13 +682,17 @@ def discover_sweep_runs(args: argparse.Namespace) -> List[SweepRun]:
 # Environment / Algorithm builders
 # ---------------------------------------------------------------------
 
-def ensure_registered() -> None:
-    global _REGISTERED
-    if _REGISTERED:
-        return
-    register_env(ENV_NAME, lambda cfg: RLLibILCHOMultiAgentEnv(dict(cfg)))
-    ModelCatalog.register_custom_model("ilcho_masked_mlp", TorchMaskedMLP)
-    _REGISTERED = True
+def ensure_registered(case: str, env_class) -> str:
+    env_name = f"{ENV_NAME}_{case}"
+    if case not in _REGISTERED_CASES:
+        register_env(env_name, lambda cfg: env_class(dict(cfg)))
+        _REGISTERED_CASES.add(case)
+    try:
+        ModelCatalog.register_custom_model("ilcho_masked_mlp", TorchMaskedMLP)
+    except Exception as error:
+        if "already registered" not in str(error).lower():
+            raise
+    return env_name
 
 
 def _load_env_config_from_json(path: Optional[str | Path]) -> Dict[str, Any]:
@@ -668,8 +711,7 @@ def build_env_config(
     env_config_json: Optional[str | Path] = None,
     dataset_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    profile = get_case_profile(case)
-    env_config = default_env_config(case)
+    profile, env_config, _ = case_components(case)
     env_config.update(_load_env_config_from_json(env_config_json))
 
     # Only override paths when explicitly supplied. In sweep mode, this lets the
@@ -754,10 +796,10 @@ def build_env_config(
 
 
 def build_algorithm(args: argparse.Namespace, case: str, env_config: Dict[str, Any]):
-    profile = get_case_profile(case)
-    ensure_registered()
+    profile, _, env_class = case_components(case)
+    env_name = ensure_registered(case, env_class)
 
-    probe = RLLibILCHOMultiAgentEnv(env_config)
+    probe = env_class(env_config)
     first_agent = probe.possible_agents[0]
     obs_space = probe.get_observation_space(first_agent)
     action_space = probe.get_action_space(first_agent)
@@ -776,7 +818,7 @@ def build_algorithm(args: argparse.Namespace, case: str, env_config: Dict[str, A
             enable_rl_module_and_learner=False,
             enable_env_runner_and_connector_v2=False,
         )
-        .environment(env=ENV_NAME, env_config=env_config)
+        .environment(env=env_name, env_config=env_config)
         .framework("torch")
         .env_runners(
             num_env_runners=0,
@@ -859,7 +901,8 @@ def evaluate_checkpoint(
         algo, action_space = build_algorithm(args, case, env_config)
         algo.restore(str(checkpoint))
 
-        env = RLLibILCHOMultiAgentEnv(env_config)
+        _, _, env_class = case_components(case)
+        env = env_class(env_config)
         observations, _ = env.reset(seed=eval_seed)
 
         rows: List[Dict[str, Any]] = []
@@ -944,13 +987,13 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--best-metric", default="episode_return_mean", help="Metric column used by --checkpoint-selection best.")
     mode.add_argument("--metric-mode", choices=("max", "min"), default="max", help="Whether a larger or smaller best metric is better.")
     mode.add_argument("--run-filter", default=None, help="Regex over run name/path to select a subset of sweep runs.")
-    mode.add_argument("--cases", nargs="+", choices=sorted(CASE_PROFILES), default=None, help="Optional case filter in sweep mode.")
+    mode.add_argument("--cases", nargs="+", choices=sorted(ALL_CASES), default=None, help="Optional case filter in sweep mode.")
     mode.add_argument("--max-runs", type=int, default=None)
     mode.add_argument("--skip-existing", action="store_true", help="Skip evaluation if output_dir/summary.json already exists.")
     mode.add_argument("--continue-on-error", action="store_true", help="Continue sweep evaluation if one run fails.")
 
     single = p.add_argument_group("single checkpoint mode")
-    single.add_argument("--case", choices=sorted(CASE_PROFILES), default=None)
+    single.add_argument("--case", choices=sorted(ALL_CASES), default=None)
     single.add_argument("--checkpoint", default=None)
     single.add_argument("--env-config-json", default=None, help="Optional env_config.json saved by train_ppo_multiagent.py")
     single.add_argument("--output-dir", default=None)

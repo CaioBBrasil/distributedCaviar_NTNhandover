@@ -1,0 +1,76 @@
+{
+  "style": {
+    "font_family": "Arial",
+    "font_size": 16,
+    "title_size": 22,
+    "label_size": 16,
+    "tick_size": 13,
+    "legend_size": 14,
+    "line_width": 2.5,
+    "marker_size": 6.0,
+    "event_marker_size": 9.0,
+    "figure_width": 1200,
+    "figure_height": 650,
+    "show_titles": true,
+    "show_grid": true,
+    "grid_color": "rgba(0,0,0,0.12)",
+    "template": "plotly_white",
+    "show_legend": true,
+    "legend_orientation": "h",
+    "export_scale": 1.0,
+    "save_formats": ["pdf"]
+  },
+  "methods": {
+    "order": ["qmix_paper", "ppo_paper", "ppo_proposed", "holder", "oracle_se", "max_elevation"],
+    "labels": {
+      "qmix_paper": "QMIX (paper)",
+      "ppo_paper": "PPO (paper env)",
+      "ppo_proposed": "PPO (proposed)",
+      "holder": "Holder",
+      "oracle_se": "Oracle-SE",
+      "max_elevation": "Max-Elevation"
+    },
+    "colors": {
+      "qmix_paper": "#1f77b4",
+      "ppo_paper": "#ff7f0e",
+      "ppo_proposed": "#d62728",
+      "holder": "#7f7f7f",
+      "oracle_se": "#2ca02c",
+      "max_elevation": "#9467bd"
+    },
+    "line_styles": {
+      "qmix_paper": "-",
+      "ppo_paper": "--",
+      "ppo_proposed": "-",
+      "holder": "--",
+      "oracle_se": "-.",
+      "max_elevation": ":"
+    },
+    "markers": {
+      "qmix_paper": "o",
+      "ppo_paper": "x",
+      "ppo_proposed": "s",
+      "holder": "D",
+      "oracle_se": "^",
+      "max_elevation": "v"
+    }
+  },
+  "data": {
+    "rolling_window": 20,
+    "track_ue": "tn0",
+    "timeline_marker_stride": 1,
+    "max_satellite_labels": 20
+  },
+  "plots": {
+    "summary_quality": {"enabled": true, "title": "Overall quality metrics"},
+    "event_counts": {"enabled": true, "title": "Transition event totals"},
+    "temporal_quality": {"enabled": true, "title": "Metrics over time"},
+    "load_balance": {"enabled": true, "title": "Satellite load balance over time"},
+    "per_ue_distribution": {"enabled": true, "title": "Distribution across UEs"},
+    "ue_timeline": {
+      "enabled": true,
+      "title": "Serving and prepared satellite timeline",
+      "height_scale": 1.15
+    }
+  }
+}

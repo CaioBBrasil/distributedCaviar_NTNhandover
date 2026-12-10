@@ -1,4 +1,4 @@
-"""Direct RLlib MultiAgentEnv adapter for parameter-sharing PPO."""
+"""RLlib adapters for the proposed and paper-replication environments."""
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
@@ -7,7 +7,7 @@ import gymnasium as gym
 import numpy as np
 from ray.rllib.env.multi_agent_env import MultiAgentEnv
 
-from .cases import get_case_profile, make_core_env
+from .proposed.config import get_case_profile, make_core_env
 
 
 class RLLibILCHOMultiAgentEnv(MultiAgentEnv):
@@ -113,3 +113,47 @@ class RLLibILCHOMultiAgentEnv(MultiAgentEnv):
 
     def close(self):
         self.core.close()
+
+
+class PaperRLLibMultiAgentEnv(RLLibILCHOMultiAgentEnv):
+    """Expose the paper-replication core through RLlib's multi-agent API."""
+
+    def __init__(self, env_config: Optional[Dict[str, Any]] = None):
+        MultiAgentEnv.__init__(self)
+        from .paper.config import get_case_profile as get_paper_profile
+        from .paper.config import make_core_env as make_paper_core_env
+
+        config = dict(env_config or {})
+        config["case"] = "paper"
+        self.profile = get_paper_profile("paper")
+        self.core = make_paper_core_env(config)
+        self.possible_agents = list(self.core.possible_agents)
+        self.agents = list(self.possible_agents)
+        self._agent_ids = set(self.possible_agents)
+
+        plain_spaces = {
+            agent: self.core.observation_space(agent)
+            for agent in self.possible_agents
+        }
+        self.action_spaces = {
+            agent: self.core.action_space(agent)
+            for agent in self.possible_agents
+        }
+        self.observation_spaces = {
+            agent: gym.spaces.Dict(
+                {
+                    "observations": plain_spaces[agent],
+                    "action_mask": gym.spaces.Box(
+                        low=0,
+                        high=1,
+                        shape=(self.core.n_candidates,),
+                        dtype=np.float32,
+                    ),
+                }
+            )
+            for agent in self.possible_agents
+        }
+        self.observation_space = gym.spaces.Dict(self.observation_spaces)
+        self.action_space = gym.spaces.Dict(self.action_spaces)
+        self._obs_space_in_preferred_format = True
+        self._action_space_in_preferred_format = True

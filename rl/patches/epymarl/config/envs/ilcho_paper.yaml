@@ -1,0 +1,31 @@
+env: ilcho_paper
+
+env_args:
+  case: paper
+  dataframe_path: null
+  n_candidates: 17
+  max_channels_per_sat: 8
+  load_ratio_invalid_threshold: 1.0
+  distance_offset_m: 50000.0
+  min_elevation_deg: 30.0
+  candidate_order: gnb_name
+  normalize: true
+  reward_scope: global
+  hof_penalty: -2.0
+  ho_penalty: -0.2
+  es_weight: 1.0
+  rvt_weight: 0.3
+  seed: 0
+  map_name: ilcho_paper
+  evaluation_trace_path: null
+  evaluation_trace_label: qmix_epymarl
+
+common_reward: true
+reward_scalarisation: mean
+test_greedy: true
+test_nepisode: 0
+test_interval: 50000
+log_interval: 10000
+runner_log_interval: 10000
+learner_log_interval: 10000
+t_max: 2976000

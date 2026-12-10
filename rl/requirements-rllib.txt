@@ -1,0 +1,13 @@
+# Runtime used for the PPO environments, evaluation, and article plots.
+# GPU-specific PyTorch wheels may be installed separately when required.
+gymnasium==1.3.0
+kaleido==1.4.0
+matplotlib==3.11.1
+numpy==2.5.1
+pandas==3.0.3
+pettingzoo==1.26.1
+plotly==7.0.0
+pyarrow==25.0.0
+PyYAML==6.0.3
+ray[rllib]==2.56.1
+torch==2.13.0
