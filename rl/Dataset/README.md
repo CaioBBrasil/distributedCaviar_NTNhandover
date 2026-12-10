@@ -10,15 +10,20 @@ The experiments consume five preprocessed pandas dataframes:
 | `dataframe/resultsns3_80.pkl` | 80 | 148,372,939 |
 | `dataframe/resultsns3_100.pkl` | 100 | 182,412,971 |
 
-The binary traces are intentionally not stored in Git because several files
-exceed normal GitHub limits. Download the public dataset archive, extract it so
-that the paths above exist, and verify it from the repository root with:
+Download [leo-ntn-traces.zip](https://github.com/CaioBBrasil/distributedCaviar_NTNhandover/releases/download/v1.0.0/leo-ntn-traces.zip)
+from the [v1.0.0 release](https://github.com/CaioBBrasil/distributedCaviar_NTNhandover/releases/tag/v1.0.0).
+The archive contains the five processed traces under `dataframe/`.
+
+From the root of the cloned repository, run:
 
 ```bash
 cd rl/Dataset
+curl --fail --location --output leo-ntn-traces.zip \
+  https://github.com/CaioBBrasil/distributedCaviar_NTNhandover/releases/download/v1.0.0/leo-ntn-traces.zip
+unzip -n leo-ntn-traces.zip
 sha256sum --check manifest.sha256
 ```
 
-The permanent dataset URL or DOI must be added here before the reproducibility
-release. The checksums identify the exact files used for the reported results.
-Raw and merged ns-3 outputs are not required to train or evaluate the agents.
+All five entries should report `OK`. Extraction preserves any existing files,
+and the checksums verify that the traces match those used for the reported
+results. See the [experiment README](../README.md) for training and evaluation.
