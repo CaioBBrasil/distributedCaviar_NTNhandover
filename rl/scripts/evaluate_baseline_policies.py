@@ -43,14 +43,12 @@ import pandas as pd
 
 from ilcho_env.cases import CASE_PROFILES, default_env_config, get_case_profile, make_core_env
 
-try:
-    from ilcho_env.env import ILCHOPettingZooEnv
-except ImportError:  # Compatibility with repositories that keep the env as ilcho_env/ilcho_env.py.
-    from ilcho_env.ilcho_env import ILCHOPettingZooEnv
+from ilcho_env.ilcho_env import choEnvironment as ILCHOPettingZooEnv
 
 
 EVENT_KEYS = (
     "preparation_changed",
+    "preparation_cancelled",
     "prepared_target_expired",
     "desired_handover",
     "cho_execution_attempt",
@@ -114,16 +112,42 @@ class DatasetSpec:
 
 def _candidate_group(env: ILCHOPettingZooEnv, agent: str, time_value: float) -> pd.DataFrame:
     """Return candidates that are actually inside the current action space."""
-    group = env.data_by_time_ue.get((time_value, agent))
-    if group is None or group.empty:
+    del time_value  # The optimized environment already caches the current time.
+    rows = env._candidate_rows_by_ue.get(str(agent), ())
+    if not rows:
         return pd.DataFrame()
-    return group.sort_values("candidate_rank").head(env.n_candidates).reset_index(drop=True)
+    return pd.DataFrame(rows).sort_values("candidate_rank").reset_index(drop=True)
 
 
-def _valid_group(group: pd.DataFrame) -> pd.DataFrame:
+def _link_at_time(
+    env: ILCHOPettingZooEnv,
+    time_value: float,
+    agent: str,
+    sat_name: str,
+) -> Optional[Dict[str, Any]]:
+    """Use one cached timestamp lookup for all Oracle-SE decisions at that step."""
+    if getattr(env, "_baseline_lookup_time", None) != time_value:
+        indices = env._timestamp_indices.get(time_value, ())
+        rows = env.df.iloc[indices].to_dict("records")
+        env._baseline_lookup_time = time_value
+        env._baseline_lookup_rows = {
+            (str(row["ue_name"]), str(row["gnb_name"])): row for row in rows
+        }
+    return env._baseline_lookup_rows.get((str(agent), str(sat_name)))
+
+
+def _valid_group(
+    env: ILCHOPettingZooEnv,
+    agent: str,
+    group: pd.DataFrame,
+) -> pd.DataFrame:
     if group.empty:
         return group
-    return group.loc[group["is_accessible"].astype(int).eq(1)].copy()
+    accessible = group["is_accessible"].astype(int).eq(1).to_numpy(copy=True)
+    mask = np.asarray(env.actual_dict_masks.get(agent, []), dtype=np.int8).reshape(-1)
+    if mask.size >= len(group):
+        accessible &= mask[: len(group)].astype(bool)
+    return group.loc[accessible].copy()
 
 
 def _decision_from_row(
@@ -149,7 +173,7 @@ def _decision_from_row(
 def max_es_decision(env: ILCHOPettingZooEnv, agent: str) -> PolicyDecision:
     current_time = env.timestamps[env.current_t_idx]
     group = _candidate_group(env, agent, current_time)
-    valid = _valid_group(group)
+    valid = _valid_group(env, agent, group)
     if valid.empty:
         return PolicyDecision(action=0, selected_target=None, reason="no_accessible_candidate")
     action = int(valid["esbps"].astype(float).idxmax())
@@ -165,7 +189,7 @@ def oracle_best_es_decision(
     current_idx = env.current_t_idx
     current_time = env.timestamps[current_idx]
     group = _candidate_group(env, agent, current_time)
-    valid = _valid_group(group)
+    valid = _valid_group(env, agent, group)
 
     if valid.empty:
         return PolicyDecision(action=0, selected_target=None, reason="no_accessible_candidate")
@@ -181,7 +205,7 @@ def oracle_best_es_decision(
 
     for action, row in valid.iterrows():
         sat_name = str(row["gnb_name"])
-        future_row = env.data_by_time_ue_sat.get((future_time, agent, sat_name))
+        future_row = _link_at_time(env, future_time, agent, sat_name)
         if future_row is None or int(future_row.get("is_accessible", 0)) != 1:
             continue
         future_es = float(future_row.get("esbps", 0.0))
@@ -203,11 +227,25 @@ def oracle_best_es_decision(
     return _decision_from_row(group.iloc[action], action, "oracle_fallback_current_es")
 
 
-def holder_decision(env: ILCHOPettingZooEnv, agent: str) -> PolicyDecision:
+def max_elevation_decision(env: ILCHOPettingZooEnv, agent: str) -> PolicyDecision:
+    current_time = env.timestamps[env.current_t_idx]
+    group = _candidate_group(env, agent, current_time)
+    valid = _valid_group(env, agent, group)
+    if valid.empty:
+        return PolicyDecision(action=0, selected_target=None, reason="no_valid_candidate")
+    action = int(valid["elevation_deg"].astype(float).idxmax())
+    return _decision_from_row(group.iloc[action], action, "max_current_elevation")
+
+
+def holder_decision(
+    env: ILCHOPettingZooEnv,
+    agent: str,
+    rng: np.random.Generator,
+) -> PolicyDecision:
     """Prefer keeping the current serving satellite when a safe action exists."""
     current_time = env.timestamps[env.current_t_idx]
     group = _candidate_group(env, agent, current_time)
-    valid = _valid_group(group)
+    valid = _valid_group(env, agent, group)
     serving_sat = env.current_serving.get(agent)
 
     if valid.empty:
@@ -221,11 +259,16 @@ def holder_decision(env: ILCHOPettingZooEnv, agent: str) -> PolicyDecision:
 
     serving_is_accessible = (
         serving_sat is not None
-        and env._is_sat_accessible(current_time, agent, str(serving_sat))
+        and env._is_sat_accessible(agent, str(serving_sat))
     )
 
     if serving_is_accessible:
-        d_serving = env._get_distance_to_sat(current_time, agent, str(serving_sat))
+        serving_row = env._get_link_row(agent, str(serving_sat))
+        d_serving = (
+            None if serving_row is None else float(serving_row.get("distance_m", np.nan))
+        )
+        if d_serving is not None and not np.isfinite(d_serving):
+            d_serving = None
         if d_serving is not None:
             execution_threshold = float(d_serving) - env.distance_offset_m
 
@@ -255,17 +298,25 @@ def holder_decision(env: ILCHOPettingZooEnv, agent: str) -> PolicyDecision:
             forced_nonhold=True,
         )
 
-    action = int(valid["esbps"].astype(float).idxmax())
-    return _decision_from_row(group.iloc[action], action, "holder_recovery_max_es")
+    action = int(rng.choice(valid.index.to_numpy(dtype=int)))
+    return _decision_from_row(group.iloc[action], action, "holder_forced_random_recovery")
 
 
-def choose_decision(policy: str, env: ILCHOPettingZooEnv, agent: str, oracle_lookahead: int) -> PolicyDecision:
-    if policy == "oracle_best_es":
+def choose_decision(
+    policy: str,
+    env: ILCHOPettingZooEnv,
+    agent: str,
+    oracle_lookahead: int,
+    rng: np.random.Generator,
+) -> PolicyDecision:
+    if policy in {"oracle_best_es", "oracle_se"}:
         return oracle_best_es_decision(env, agent, lookahead_steps=oracle_lookahead)
     if policy == "holder":
-        return holder_decision(env, agent)
+        return holder_decision(env, agent, rng)
     if policy == "max_es":
         return max_es_decision(env, agent)
+    if policy == "max_elevation":
+        return max_elevation_decision(env, agent)
     raise ValueError(f"Unknown baseline policy: {policy}")
 
 
@@ -401,7 +452,7 @@ def _serving_metrics_at_transition(env: ILCHOPettingZooEnv, time_value: float, a
             "serving_load_ratio": 0.0,
         }
 
-    row = env.data_by_time_ue_sat.get((time_value, agent, str(serving_sat)))
+    row = _link_at_time(env, time_value, agent, str(serving_sat))
     load_ratio = env.sat_load[str(serving_sat)] / max(env.max_channels_per_sat, 1)
     if row is None:
         return {
@@ -445,6 +496,7 @@ def run_episode(
     transitions: List[Dict[str, Any]] = []
     step_rows: List[Dict[str, Any]] = []
     episode_return = 0.0
+    rng = np.random.default_rng(seed)
 
     while env.agents:
         transition_idx = int(env.current_t_idx)
@@ -454,7 +506,7 @@ def run_episode(
         prepared_before = dict(env.prepared_target)
 
         decisions = {
-            agent: choose_decision(policy, env, agent, oracle_lookahead)
+            agent: choose_decision(policy, env, agent, oracle_lookahead, rng)
             for agent in active_agents
         }
         actions = {
@@ -475,7 +527,14 @@ def run_episode(
         for agent in active_agents:
             info = infos.get(agent, {})
             decision = decisions[agent]
-            serving_metrics = _serving_metrics_at_transition(env, transition_time, agent)
+            serving_metrics = {
+                "serving_sat": info.get("serving_sat"),
+                "serving_esbps": float(info.get("serving_esbps", 0.0) or 0.0),
+                "serving_rvt_s": float(info.get("serving_rvt_s", 0.0) or 0.0),
+                "serving_elevation_deg": float(info.get("serving_elevation_deg", 0.0) or 0.0),
+                "serving_distance_m": info.get("serving_distance_m"),
+                "serving_load_ratio": float(info.get("serving_load_ratio", 0.0) or 0.0),
+            }
 
             is_connected = serving_metrics["serving_sat"] is not None and not bool(info.get("outage", False))
             connected_count += int(is_connected)
@@ -494,8 +553,12 @@ def run_episode(
                 "type_env": getattr(env, "type_env", None),
                 "reward_mode": getattr(env, "reward_mode", None),
                 "use_continuous_actions": int(bool(getattr(env, "use_continuous_actions", False))),
-                "time_idx": transition_idx,
-                "timestamp": transition_time,
+                "time_idx": info.get("transition_time_idx", transition_idx + 1),
+                "timestamp": info.get("transition_time", transition_time),
+                "decision_time_idx": info.get("decision_time_idx", transition_idx),
+                "decision_timestamp": info.get("decision_timestamp", transition_time),
+                "transition_time_idx": info.get("transition_time_idx"),
+                "transition_timestamp": info.get("transition_time"),
                 "agent": agent,
                 "action_discrete_policy": int(decision.action),
                 "raw_action_env": info.get("raw_action"),
@@ -513,10 +576,15 @@ def run_episode(
                 "prepared_after": env.prepared_target.get(agent),
                 "selected_target_env": info.get("selected_target", decision.selected_target),
                 "execution_reason": info.get("execution_reason"),
+                "execution_type": info.get("execution_type"),
+                "execution_result": info.get("execution_result"),
+                "execution_failure_reason": info.get("execution_failure_reason"),
                 "d_target_m": info.get("d_target_m"),
                 "d_serving_m": info.get("d_serving_m"),
                 "reward_individual": info.get("individual_reward", rewards.get(agent, 0.0)),
                 "reward_returned": rewards.get(agent, 0.0),
+                "action_mask": json.dumps(_json_safe(info.get("action_mask")), separators=(",", ":")),
+                "sat_load": json.dumps(_json_safe(info.get("sat_load", {})), separators=(",", ":")),
                 **serving_metrics,
                 **_flatten_reward_components("reward_component_", info.get("reward_components")),
             }
@@ -607,14 +675,15 @@ def run_episode(
 
 
 def build_environment(args: argparse.Namespace) -> ILCHOPettingZooEnv:
-    if args.measurement is None:
-        raise ValueError("--measurement is required in single-dataset mode, or use --multi-dataset.")
+    if args.measurement is None and args.dataframe is None:
+        raise ValueError("--measurement or --dataframe is required in single-dataset mode.")
     profile = get_case_profile(args.case)
     env_config = default_env_config(args.case)
     env_config.update(
         {
             "case": args.case,
             "measurement_path": str(args.measurement),
+            "dataframe_path": str(args.dataframe) if args.dataframe else None,
             "sat_position_path": str(args.sat_positions) if (args.sat_positions and args.use_position_logs) else None,
             "ue_position_path": str(args.ue_positions) if (args.ue_positions and args.use_position_logs) else None,
             "use_position_logs": bool(args.use_position_logs),
@@ -623,6 +692,8 @@ def build_environment(args: argparse.Namespace) -> ILCHOPettingZooEnv:
             "cut_candidates_in_loader": bool(args.cut_candidates_in_loader),
             "n_candidates": args.n_candidates,
             "max_channels_per_sat": args.max_channels_per_sat,
+            "load_ratio_invalid_threshold": args.load_balance_threshold,
+            "using_lb_at_mask": True,
             "distance_offset_m": args.distance_offset_m,
             "min_elevation_deg": args.min_elevation_deg,
             "candidate_order": args.candidate_order,
@@ -676,13 +747,20 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--case", choices=sorted(CASE_PROFILES), default="proposed")
     parser.add_argument("--measurement", type=Path, default=None)
+    parser.add_argument("--dataframe", type=Path, default=None)
     parser.add_argument("--sat-positions", type=Path, default=None)
     parser.add_argument("--ue-positions", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=Path("results/evaluation/baselines"))
-    parser.add_argument("--policies", nargs="+", choices=("oracle_best_es", "holder", "max_es"), default=("oracle_best_es", "holder", "max_es"))
+    parser.add_argument(
+        "--policies",
+        nargs="+",
+        choices=("oracle_se", "oracle_best_es", "holder", "max_elevation", "max_es"),
+        default=("holder", "oracle_se", "max_elevation"),
+    )
     parser.add_argument("--oracle-lookahead", type=int, default=1)
-    parser.add_argument("--n-candidates", type=int, default=15)
+    parser.add_argument("--n-candidates", type=int, default=17)
     parser.add_argument("--max-channels-per-sat", type=int, default=8)
+    parser.add_argument("--load-balance-threshold", type=float, default=0.70)
     parser.add_argument("--distance-offset-m", type=float, default=50_000.0)
     parser.add_argument("--min-elevation-deg", type=float, default=30.0)
     parser.add_argument("--candidate-order", choices=("distance", "max_es", "max_rvt", "paper_like", "gnb_name"), default="distance")
@@ -811,8 +889,8 @@ def main() -> None:
         return
 
     # Single-dataset compatibility mode.
-    if args.measurement is None:
-        raise ValueError("Single-dataset mode requires --measurement. Use --multi-dataset to infer dataset paths.")
+    if args.measurement is None and args.dataframe is None:
+        raise ValueError("Single-dataset mode requires --measurement or --dataframe.")
 
     profile = get_case_profile(args.case)
     case_output = root_output / args.case

@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import re
 from typing import Any, Dict, Iterable, Optional
 import shutil
 
@@ -21,10 +22,15 @@ from ray.rllib.models import ModelCatalog
 from ray.rllib.policy.policy import PolicySpec
 from ray.tune.registry import register_env
 
-from ilcho_env.cases import CASE_PROFILES, default_env_config, get_case_profile
-from ilcho_env.rllib_callbacks import ILCHOMetricsCallbacks
-from ilcho_env.rllib_env import RLLibILCHOMultiAgentEnv
-from ilcho_env.rllib_model import TorchMaskedMLP
+from ilcho_env.paper.config import default_env_config as paper_default_env_config
+from ilcho_env.paper.config import get_case_profile as get_paper_profile
+from ilcho_env.paper.rllib_env import PaperRLLibMultiAgentEnv
+from ilcho_env.proposed.config import CASE_PROFILES
+from ilcho_env.proposed.config import default_env_config as proposed_default_env_config
+from ilcho_env.proposed.config import get_case_profile as get_proposed_profile
+from ilcho_env.proposed.rllib_callbacks import ILCHOMetricsCallbacks
+from ilcho_env.proposed.rllib_env import RLLibILCHOMultiAgentEnv
+from ilcho_env.proposed.rllib_model import TorchMaskedMLP
 
 try:
     from torch.utils.tensorboard import SummaryWriter
@@ -33,6 +39,20 @@ except Exception:  # pragma: no cover - depends on optional runtime package.
     
 ENV_NAME = "ilcho_multiagent_v1"
 POLICY_ID = "shared_ppo"
+
+
+def case_components(case: str):
+    if case == "paper":
+        return (
+            get_paper_profile("paper"),
+            paper_default_env_config("paper"),
+            PaperRLLibMultiAgentEnv,
+        )
+    return (
+        get_proposed_profile(case),
+        proposed_default_env_config(case),
+        RLLibILCHOMultiAgentEnv,
+    )
 
 def parse_rollout_fragment_length(value: str):
     """Accept RLlib's 'auto' or an integer rollout fragment length."""
@@ -54,8 +74,10 @@ def parse_rollout_fragment_length(value: str):
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
-    p.add_argument("--case", choices=sorted(CASE_PROFILES), required=True)
-    p.add_argument("--measurement", required=True)
+    p.add_argument("--case", choices=sorted((*CASE_PROFILES, "paper")), required=True)
+    data = p.add_mutually_exclusive_group(required=True)
+    data.add_argument("--measurement", help="Raw output_Satpathloss JSON/JSONL file.")
+    data.add_argument("--dataframe", help="Prepared ILCHO dataframe pickle (faster startup).")
     p.add_argument("--sat-positions", default=None)
     p.add_argument("--ue-positions", default=None)
     p.add_argument("--output", default="results/rllib_ppo")
@@ -72,11 +94,45 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--lambda", dest="lambda_", type=float, default=0.95)
     p.add_argument("--entropy-coeff", type=float, default=0.01)
     p.add_argument("--checkpoint-every", type=int, default=10)
-    p.add_argument("--n-candidates", type=int, default=15)
+    p.add_argument(
+        "--resume-from",
+        default=None,
+        help="Resume training state and counters from an RLlib checkpoint directory.",
+    )
+    p.add_argument("--n-candidates", type=int, default=17)
     p.add_argument("--max-channels-per-sat", type=int, default=8)
+    p.add_argument(
+        "--load-balance-threshold",
+        type=float,
+        default=0.70,
+        help=(
+            "Maximum satellite load ratio accepted by the action mask. For "
+            "example, 0.70 with 8 channels permits a projected load of 5."
+        ),
+    )
+    p.add_argument(
+        "--load-balance-mask",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable or disable projected-load filtering in the discrete action mask.",
+    )
+    p.add_argument(
+        "--persistent-preparation",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Keep a prepared CHO target across timestamps until execution, "
+            "replacement, cancellation, or expiration. Disable only for the "
+            "preparation-persistence ablation."
+        ),
+    )
     p.add_argument("--distance-offset-m", type=float, default=50_000.0)
     p.add_argument("--min-elevation-deg", type=float, default=30.0)
-    p.add_argument("--candidate-order", default="distance")
+    p.add_argument(
+        "--candidate-order",
+        default=None,
+        help="Candidate ranking; defaults to the selected environment profile.",
+    )
     p.add_argument("--ray-address", default=None)
 
     # Rollout collection. Keep complete episodes by default because one env step
@@ -151,7 +207,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--es-reward-weight", type=float, default=None)
     p.add_argument("--prep-reward-weight", type=float, default=None)
     p.add_argument("--ho-gain-weight", type=float, default=None)
+    p.add_argument("--min-ho-gain", type=float, default=None)
     p.add_argument("--ho-cost", type=float, default=None)
+    p.add_argument("--rescue-bonus", type=float, default=None)
     p.add_argument("--hof-cost", type=float, default=None)
     p.add_argument("--outage-cost", type=float, default=None)
     p.add_argument("--invalid-action-cost", type=float, default=None)
@@ -202,6 +260,12 @@ def save_checkpoint(
     return str(destination)
 
 
+def checkpoint_iteration(path: Path) -> int:
+    """Return the iteration encoded by an iteration_XXXXX checkpoint name."""
+    match = re.fullmatch(r"iteration_(\d+)", path.name)
+    return int(match.group(1)) if match else 0
+
+
 def _custom_metric(custom: Dict[str, Any], name: str):
     # RLlib normally appends _mean while aggregating callback custom metrics.
     for key in (f"{name}_mean", name):
@@ -213,10 +277,23 @@ def _custom_metric(custom: Dict[str, Any], name: str):
 
 def _reward_component_names() -> Iterable[str]:
     return (
+        "reward_components/total_mean",
+        "reward_components/service_mean",
+        "reward_components/q_before_mean",
+        "reward_components/q_after_mean",
+        "reward_components/delta_q_mean",
+        "reward_components/effective_ho_gain_mean",
+        "reward_components/ho_gain_mean",
+        "reward_components/ho_cost_mean",
+        "reward_components/rescue_mean",
+        "reward_components/rescue_bonus_mean",
+        "reward_components/hof_cost_mean",
+        "reward_components/outage_cost_mean",
+        "reward_components/invalid_action_cost_mean",
+        # Legacy component names kept for reading older experiments.
         "reward_components/reward_total_mean",
         "reward_components/q_serving_mean",
         "reward_components/q_prepared_mean",
-        "reward_components/ho_gain_mean",
         "reward_components/es_before_mean",
         "reward_components/es_after_mean",
         "reward_components/es_prepared_mean",
@@ -260,9 +337,16 @@ def flatten_result(result: Dict[str, Any], iteration: int) -> Dict[str, Any]:
         "attach_failure_count",
         "forced_reconnect_failure_count",
         "preparation_changed_count",
+        "preparation_cancelled_count",
         "invalid_action_count",
         "invalid_action_rate",
         "no_candidate_count",
+        "mask/action_mask_valid_count_mean",
+        "mask/action_mask_accessible_count_mean",
+        "mask/action_mask_load_blocked_count_mean",
+        "mask/action_mask_load_blocked_fraction_mean",
+        "mask/action_mask_valid_fraction_mean",
+        "mask/action_mask_fallback_mean",
     ):
         row[f"custom/{name}"] = _custom_metric(custom, name)
 
@@ -288,7 +372,7 @@ def write_tensorboard_scalars(writer, row: Dict[str, Any], step: int) -> None:
 
 def main() -> None:
     args = parser().parse_args()
-    profile = get_case_profile(args.case)
+    profile, env_config, env_class = case_components(args.case)
     output = Path(args.output) / args.case / f"seed_{args.seed}"
     output.mkdir(parents=True, exist_ok=True)
 
@@ -298,8 +382,6 @@ def main() -> None:
         else output / "tensorboard"
     )
     tensorboard_dir.mkdir(parents=True, exist_ok=True)
-
-    env_config = default_env_config(args.case)
 
     # Position logs are usually not needed for the current observation/reward.
     # Keeping them out of the dataframe makes every Ray worker start faster and
@@ -311,14 +393,18 @@ def main() -> None:
         {
             "case": args.case,
             "measurement_path": args.measurement,
+            "dataframe_path": args.dataframe,
             "sat_position_path": sat_position_path,
             "ue_position_path": ue_position_path,
             "use_position_logs": bool(args.use_position_logs),
             "n_candidates": args.n_candidates,
             "max_channels_per_sat": args.max_channels_per_sat,
+            "load_ratio_invalid_threshold": args.load_balance_threshold,
+            "using_lb_at_mask": bool(args.load_balance_mask),
+            "persistent_preparation": bool(args.persistent_preparation),
             "distance_offset_m": args.distance_offset_m,
             "min_elevation_deg": args.min_elevation_deg,
-            "candidate_order": args.candidate_order,
+            "candidate_order": args.candidate_order or env_config["candidate_order"],
             "verbose_filter": bool(args.verbose_filter),
             "debug_mode": bool(args.debug_mode),
             "debug_log_path": args.debug_log_path,
@@ -330,12 +416,18 @@ def main() -> None:
             "use_continuous_actions": profile.use_continuous_actions,
         }
     )
+    if args.case == "paper":
+        # The paper mask excludes only inaccessible/padded candidates. Capacity
+        # remains an execution outcome and can therefore produce a HOF.
+        env_config["using_lb_at_mask"] = False
 
     for cli_name, config_name in (
         ("es_reward_weight", "es_reward_weight"),
         ("prep_reward_weight", "prep_reward_weight"),
         ("ho_gain_weight", "ho_gain_weight"),
+        ("min_ho_gain", "min_ho_gain"),
         ("ho_cost", "ho_cost"),
+        ("rescue_bonus", "rescue_bonus"),
         ("hof_cost", "hof_cost"),
         ("outage_cost", "outage_cost"),
         ("invalid_action_cost", "invalid_action_cost"),
@@ -355,13 +447,17 @@ def main() -> None:
         f"copy_df={env_config.get('copy_df')} "
         f"cut_candidates_in_loader={env_config.get('cut_candidates_in_loader')} "
         f"keep_debug_events={env_config.get('keep_debug_events')}"
+        f" load_balance_mask={env_config.get('using_lb_at_mask')}"
+        f" load_balance_threshold={env_config.get('load_ratio_invalid_threshold')}"
+        f" persistent_preparation={env_config.get('persistent_preparation')}"
     )
 
-    register_env(ENV_NAME, lambda cfg: RLLibILCHOMultiAgentEnv(dict(cfg)))
+    env_name = f"{ENV_NAME}_{args.case}"
+    register_env(env_name, lambda cfg: env_class(dict(cfg)))
     ModelCatalog.register_custom_model("ilcho_masked_mlp", TorchMaskedMLP)
 
     # Probe once to define the shared policy spaces explicitly.
-    probe = RLLibILCHOMultiAgentEnv(env_config)
+    probe = env_class(env_config)
     first_agent = probe.possible_agents[0]
     obs_space = probe.get_observation_space(first_agent)
     action_space = probe.get_action_space(first_agent)
@@ -377,7 +473,7 @@ def main() -> None:
             enable_rl_module_and_learner=False,
             enable_env_runner_and_connector_v2=False,
         )
-        .environment(env=ENV_NAME, env_config=env_config)
+        .environment(env=env_name, env_config=env_config)
         .framework("torch")
         .env_runners(
             num_env_runners=args.num_env_runners,
@@ -413,6 +509,18 @@ def main() -> None:
 
     ray.init(address=args.ray_address or None, ignore_reinit_error=True)
     algo = config.build()
+    resume_path = None
+    resumed_iteration = 0
+    if args.resume_from is not None:
+        resume_path = Path(args.resume_from).expanduser().resolve()
+        if not resume_path.is_dir():
+            raise FileNotFoundError(f"Resume checkpoint not found: {resume_path}")
+        algo.restore(str(resume_path))
+        resumed_iteration = checkpoint_iteration(resume_path)
+        print(
+            f"resumed_from={resume_path} "
+            f"checkpoint_iteration={resumed_iteration}"
+        )
 
     writer = None
     if SummaryWriter is not None:
@@ -426,10 +534,10 @@ def main() -> None:
 
     history_path = output / "training_metrics.csv"
     jsonl_path = output / "training_results.jsonl"
-    wrote_header = False
+    wrote_header = history_path.exists() and history_path.stat().st_size > 0
 
     try:
-        iteration = 0
+        iteration = resumed_iteration
         while True:
             iteration += 1
             result = algo.train()

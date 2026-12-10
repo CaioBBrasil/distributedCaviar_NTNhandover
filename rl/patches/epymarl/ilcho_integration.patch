@@ -1,0 +1,400 @@
+diff --git a/src/components/episode_buffer.py b/src/components/episode_buffer.py
+index ca75eab..b5969a3 100644
+--- a/src/components/episode_buffer.py
++++ b/src/components/episode_buffer.py
+@@ -90,7 +90,7 @@ class EpisodeBatch:
+             if k in self.data.transition_data:
+                 target = self.data.transition_data
+                 if mark_filled:
+-                    target["filled"][slices] = 1
++                    target["filled"][tuple(slices)] = 1
+                     mark_filled = False
+                 _slices = slices
+             elif k in self.data.episode_data:
+@@ -102,15 +102,16 @@ class EpisodeBatch:
+             dtype = self.scheme[k].get("dtype", th.float32)
+             if type(v) == list:
+                 v = th.tensor(np.array(v), dtype=dtype, device=self.device)
+-            self._check_safe_view(v, target[k][_slices])
+-            target[k][_slices] = v.view_as(target[k][_slices])
++            tensor_slices = tuple(_slices) if isinstance(_slices, list) else _slices
++            self._check_safe_view(v, target[k][tensor_slices])
++            target[k][tensor_slices] = v.view_as(target[k][tensor_slices])
+
+             if k in self.preprocess:
+                 new_k = self.preprocess[k][0]
+-                v = target[k][_slices]
++                v = target[k][tensor_slices]
+                 for transform in self.preprocess[k][1]:
+                     v = transform.transform(v)
+-                target[new_k][_slices] = v.view_as(target[new_k][_slices])
++                target[new_k][tensor_slices] = v.view_as(target[new_k][tensor_slices])
+
+     def _check_safe_view(self, v, dest):
+         idx = len(v.shape) - 1
+@@ -147,9 +148,10 @@ class EpisodeBatch:
+             return ret
+         else:
+             item = self._parse_slices(item)
++            tensor_item = tuple(item) if isinstance(item, list) else item
+             new_data = self._new_data_sn()
+             for k, v in self.data.transition_data.items():
+-                new_data.transition_data[k] = v[item]
++                new_data.transition_data[k] = v[tensor_item]
+             for k, v in self.data.episode_data.items():
+                 new_data.episode_data[k] = v[item[0]]
+
+@@ -246,4 +248,3 @@ class ReplayBuffer(EpisodeBatch):
+                                                                         self.buffer_size,
+                                                                         self.scheme.keys(),
+                                                                         self.groups.keys())
+-
+diff --git a/src/envs/__init__.py b/src/envs/__init__.py
+index 55fec42..b55774e 100644
+--- a/src/envs/__init__.py
++++ b/src/envs/__init__.py
+@@ -3,7 +3,12 @@ import sys
+
+ from .multiagentenv import MultiAgentEnv
+ from .gymma import GymmaWrapper
+-from .smaclite_wrapper import SMACliteWrapper
++from ilcho_env.paper.epymarl_wrapper import PaperEPyMARLEnv
++
++try:
++    from .smaclite_wrapper import SMACliteWrapper
++except ImportError:
++    SMACliteWrapper = None
+
+
+ if sys.platform == "linux":
+@@ -24,6 +29,8 @@ def __check_and_prepare_smac_kwargs(kwargs):
+
+
+ def smaclite_fn(**kwargs) -> MultiAgentEnv:
++    if SMACliteWrapper is None:
++        raise ImportError("SMAClite dependencies are not installed")
+     kwargs = __check_and_prepare_smac_kwargs(kwargs)
+     return SMACliteWrapper(**kwargs)
+
+@@ -34,10 +41,19 @@ def gymma_fn(**kwargs) -> MultiAgentEnv:
+
+
+ REGISTRY = {}
+-REGISTRY["smaclite"] = smaclite_fn
++if SMACliteWrapper is not None:
++    REGISTRY["smaclite"] = smaclite_fn
+ REGISTRY["gymma"] = gymma_fn
+
+
++def ilcho_paper_fn(**kwargs) -> MultiAgentEnv:
++    """Build the discrete paper-replication NTN environment."""
++    return PaperEPyMARLEnv(**kwargs)
++
++
++REGISTRY["ilcho_paper"] = ilcho_paper_fn
++
++
+ # registering both smac and smacv2 causes a pysc2 error
+ # --> dynamically register the needed env
+ def register_smac():
+diff --git a/src/learners/q_learner.py b/src/learners/q_learner.py
+index ba6bf56..39b4c02 100644
+--- a/src/learners/q_learner.py
++++ b/src/learners/q_learner.py
+@@ -39,6 +39,17 @@ class QLearner:
+
+         self.training_steps = 0
+         self.last_target_update_step = 0
++        legacy_target_update = args.target_update_interval_or_tau
++        self.target_update_interval = int(
++            getattr(args, "target_update_interval", legacy_target_update)
++        )
++        self.target_update_tau = float(
++            getattr(
++                args,
++                "target_update_tau",
++                legacy_target_update if legacy_target_update <= 1.0 else 1.0,
++            )
++        )
+         self.log_stats_t = -self.args.learner_log_interval - 1
+
+         device = "cuda" if args.use_cuda else "cpu"
+@@ -49,6 +60,97 @@ class QLearner:
+             self.rew_ms = RunningMeanStd(shape=rew_shape, device=device)
+
+     def train(self, batch: EpisodeBatch, t_env: int, episode_num: int):
++        micro_batch_size = int(getattr(self.args, "learner_micro_batch_size", 0))
++        if micro_batch_size <= 0:
++            micro_batch_size = batch.batch_size
++        micro_batch_size = min(micro_batch_size, batch.batch_size)
++
++        if micro_batch_size < batch.batch_size and (
++            self.args.standardise_rewards or self.args.standardise_returns
++        ):
++            raise ValueError(
++                "Learner microbatches are not compatible with streaming reward/return "
++                "standardisation because it would change the effective batch statistics."
++            )
++
++        if self.args.use_cuda:
++            th.cuda.reset_peak_memory_stats()
++
++        # The optimiser still sees one effective batch. Each microbatch contributes
++        # according to its number of valid transitions, then gradients are clipped
++        # and applied only once.
++        filled = batch["filled"][:, :-1].float()
++        terminated = batch["terminated"][:, :-1].float()
++        filled[:, 1:] *= 1 - terminated[:, :-1]
++        total_mask_elems = filled.sum().item() * self.n_agents
++        if total_mask_elems <= 0:
++            return
++
++        self.optimiser.zero_grad()
++        loss_value = 0.0
++        td_error_abs_sum = 0.0
++        q_taken_sum = 0.0
++        target_sum = 0.0
++
++        for start in range(0, batch.batch_size, micro_batch_size):
++            micro_batch = batch[start : start + micro_batch_size]
++            if micro_batch.device != self.args.device:
++                micro_batch.to(self.args.device)
++
++            loss, stats = self._compute_loss(micro_batch)
++            weight = stats["mask_elems"] / total_mask_elems
++            (loss * weight).backward()
++
++            loss_value += loss.item() * weight
++            td_error_abs_sum += stats["td_error_abs_sum"]
++            q_taken_sum += stats["q_taken_sum"]
++            target_sum += stats["target_sum"]
++
++        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
++        self.optimiser.step()
++
++        self.training_steps += 1
++        if (
++            self.training_steps - self.last_target_update_step
++            >= self.target_update_interval
++        ):
++            if self.target_update_tau < 1.0:
++                self._update_targets_soft(self.target_update_tau)
++            else:
++                self._update_targets_hard()
++            self.last_target_update_step = self.training_steps
++
++        if t_env - self.log_stats_t >= self.args.learner_log_interval:
++            self.logger.log_stat("loss", loss_value, t_env)
++            self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
++            self.logger.log_stat(
++                "td_error_abs", td_error_abs_sum / total_mask_elems, t_env
++            )
++            self.logger.log_stat(
++                "q_taken_mean",
++                q_taken_sum / (total_mask_elems * self.args.n_agents),
++                t_env,
++            )
++            self.logger.log_stat(
++                "target_mean",
++                target_sum / (total_mask_elems * self.args.n_agents),
++                t_env,
++            )
++            if self.args.use_cuda:
++                mib = 1024**2
++                self.logger.log_stat(
++                    "cuda_peak_allocated_mib",
++                    th.cuda.max_memory_allocated() / mib,
++                    t_env,
++                )
++                self.logger.log_stat(
++                    "cuda_peak_reserved_mib",
++                    th.cuda.max_memory_reserved() / mib,
++                    t_env,
++                )
++            self.log_stats_t = t_env
++
++    def _compute_loss(self, batch: EpisodeBatch):
+         # Get the relevant quantities
+         rewards = batch["reward"][:, :-1]
+         actions = batch["actions"][:, :-1]
+@@ -80,37 +182,37 @@ class QLearner:
+             3
+         )  # Remove the last dim
+
+-        # Calculate the Q-Values necessary for the target
+-        target_mac_out = []
+-        self.target_mac.init_hidden(batch.batch_size)
+-        for t in range(batch.max_seq_length):
+-            target_agent_outs = self.target_mac.forward(batch, t=t)
+-            target_mac_out.append(target_agent_outs)
+-
+-        # We don't need the first timesteps Q-Value estimate for calculating targets
+-        target_mac_out = th.stack(target_mac_out[1:], dim=1)  # Concat across time
+-
+-        # Mask out unavailable actions
+-        target_mac_out[avail_actions[:, 1:] == 0] = -9999999
+-
+-        # Max over target Q-Values
+-        if self.args.double_q:
+-            # Get actions that maximise live Q (for double q-learning)
+-            mac_out_detach = mac_out.clone().detach()
+-            mac_out_detach[avail_actions == 0] = -9999999
+-            cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
+-            target_max_qvals = th.gather(target_mac_out, 3, cur_max_actions).squeeze(3)
+-        else:
+-            target_max_qvals = target_mac_out.max(dim=3)[0]
++        # Target-network inference must not retain an autograd graph. This is the
++        # largest avoidable source of memory use for long (992-step) episodes.
++        with th.no_grad():
++            target_mac_out = []
++            self.target_mac.init_hidden(batch.batch_size)
++            for t in range(batch.max_seq_length):
++                target_agent_outs = self.target_mac.forward(batch, t=t)
++                target_mac_out.append(target_agent_outs)
++
++            target_mac_out = th.stack(target_mac_out[1:], dim=1)
++            target_mac_out[avail_actions[:, 1:] == 0] = -9999999
++
++            if self.args.double_q:
++                mac_out_detach = mac_out.detach().clone()
++                mac_out_detach[avail_actions == 0] = -9999999
++                cur_max_actions = mac_out_detach[:, 1:].max(dim=3, keepdim=True)[1]
++                target_max_qvals = th.gather(
++                    target_mac_out, 3, cur_max_actions
++                ).squeeze(3)
++            else:
++                target_max_qvals = target_mac_out.max(dim=3)[0]
+
+         # Mix
+         if self.mixer is not None:
+             chosen_action_qvals = self.mixer(
+                 chosen_action_qvals, batch["state"][:, :-1]
+             )
+-            target_max_qvals = self.target_mixer(
+-                target_max_qvals, batch["state"][:, 1:]
+-            )
++            with th.no_grad():
++                target_max_qvals = self.target_mixer(
++                    target_max_qvals, batch["state"][:, 1:]
++                )
+
+         if self.args.standardise_returns:
+             target_max_qvals = (
+@@ -137,43 +239,13 @@ class QLearner:
+         # Normal L2 loss, take mean over actual data
+         loss = (masked_td_error**2).sum() / mask.sum()
+
+-        # Optimise
+-        self.optimiser.zero_grad()
+-        loss.backward()
+-        grad_norm = th.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip)
+-        self.optimiser.step()
+-
+-        self.training_steps += 1
+-        if (
+-            self.args.target_update_interval_or_tau > 1
+-            and (self.training_steps - self.last_target_update_step)
+-            / self.args.target_update_interval_or_tau
+-            >= 1.0
+-        ):
+-            self._update_targets_hard()
+-            self.last_target_update_step = self.training_steps
+-        elif self.args.target_update_interval_or_tau <= 1.0:
+-            self._update_targets_soft(self.args.target_update_interval_or_tau)
+-
+-        if t_env - self.log_stats_t >= self.args.learner_log_interval:
+-            self.logger.log_stat("loss", loss.item(), t_env)
+-            self.logger.log_stat("grad_norm", grad_norm.item(), t_env)
+-            mask_elems = mask.sum().item()
+-            self.logger.log_stat(
+-                "td_error_abs", (masked_td_error.abs().sum().item() / mask_elems), t_env
+-            )
+-            self.logger.log_stat(
+-                "q_taken_mean",
+-                (chosen_action_qvals * mask).sum().item()
+-                / (mask_elems * self.args.n_agents),
+-                t_env,
+-            )
+-            self.logger.log_stat(
+-                "target_mean",
+-                (targets * mask).sum().item() / (mask_elems * self.args.n_agents),
+-                t_env,
+-            )
+-            self.log_stats_t = t_env
++        mask_elems = mask.sum().item()
++        return loss, {
++            "mask_elems": mask_elems,
++            "td_error_abs_sum": masked_td_error.abs().sum().item(),
++            "q_taken_sum": (chosen_action_qvals * mask).sum().item(),
++            "target_sum": (targets * mask).sum().item(),
++        }
+
+     def _update_targets_hard(self):
+         self.target_mac.load_state(self.mac)
+diff --git a/src/main.py b/src/main.py
+index 12e99bf..9d20a9e 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -121,10 +121,18 @@ if __name__ == "__main__":
+         elif param.startswith("env_args.key"):
+             map_name = param.split("=")[1]
+
++    local_results_path = config_dict.get("local_results_path", results_path)
++    for param in params:
++        if param.startswith("local_results_path="):
++            local_results_path = param.split("=", 1)[1]
++            break
++    if not os.path.isabs(local_results_path):
++        local_results_path = os.path.abspath(local_results_path)
++
+     # Save to disk by default for sacred
+-    logger.info("Saving to FileStorageObserver in results/sacred.")
++    logger.info("Saving to FileStorageObserver in %s/sacred.", local_results_path)
+     file_obs_path = os.path.join(
+-        results_path, f"sacred/{config_dict['name']}/{map_name}"
++        local_results_path, f"sacred/{config_dict['name']}/{map_name}"
+     )
+
+     # ex.observers.append(MongoObserver(db_name="marlbench")) #url='172.31.5.187:27017'))
+diff --git a/src/run.py b/src/run.py
+index 41e0a38..dd8a3d4 100644
+--- a/src/run.py
++++ b/src/run.py
+@@ -207,14 +207,24 @@ def run_sequential(args, logger):
+             max_ep_t = episode_sample.max_t_filled()
+             episode_sample = episode_sample[:, :max_ep_t]
+
+-            if episode_sample.device != args.device:
++            # QLearner moves one microbatch at a time. Keeping the effective
++            # batch on CPU prevents long episodes from exhausting CUDA memory.
++            learner_micro_batch_size = int(
++                getattr(args, "learner_micro_batch_size", 0)
++            )
++            if (
++                learner_micro_batch_size <= 0
++                and episode_sample.device != args.device
++            ):
+                 episode_sample.to(args.device)
+
+             learner.train(episode_sample, runner.t_env, episode)
+
+         # Execute test runs once in a while
+         n_test_runs = max(1, args.test_nepisode // runner.batch_size)
+-        if (runner.t_env - last_test_T) / args.test_interval >= 1.0:
++        if args.test_nepisode > 0 and (
++            (runner.t_env - last_test_T) / args.test_interval >= 1.0
++        ):
+             logger.console_logger.info(
+                 "t_env: {} / {}".format(runner.t_env, args.t_max)
+             )
+@@ -276,7 +286,9 @@ def args_sanity_check(config, _log):
+             "CUDA flag use_cuda was switched OFF automatically because no CUDA devices are available!"
+         )
+
+-    if config["test_nepisode"] < config["batch_size_run"]:
++    if config["test_nepisode"] == 0:
++        pass
++    elif config["test_nepisode"] < config["batch_size_run"]:
+         config["test_nepisode"] = config["batch_size_run"]
+     else:
+         config["test_nepisode"] = (

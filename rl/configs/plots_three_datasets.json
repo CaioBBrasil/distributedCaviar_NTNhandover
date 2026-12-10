@@ -1,0 +1,75 @@
+{
+  "style": {
+    "font_family": "Arial",
+    "font_size": 16,
+    "title_size": 20,
+    "label_size": 17,
+    "tick_size": 14,
+    "legend_size": 14,
+    "line_width": 2.8,
+    "marker_size": 9,
+    "event_marker_size": 10,
+    "figure_width": 1100,
+    "figure_height": 650,
+    "show_titles": false,
+    "show_grid": true,
+    "show_legend": true,
+    "grid_color": "rgba(0,0,0,0.12)",
+    "template": "plotly_white",
+    "legend_orientation": "h",
+    "export_scale": 1.0
+  },
+  "methods": {
+    "order": ["ppo_proposed", "ppo_paper", "qmix_paper", "holder", "max_elevation", "oracle_se"],
+    "labels": {
+      "ppo_proposed": "LA-PPO",
+      "ppo_paper": "ILCHO-PPO",
+      "qmix_paper": "ILCHO-QMIX",
+      "holder": "Holder",
+      "max_elevation": "Max Elevation",
+      "oracle_se": "Oracle SE"
+    },
+    "colors": {
+      "ppo_proposed": "#D62728",
+      "ppo_paper": "#FF7F0E",
+      "qmix_paper": "#1F77B4",
+      "holder": "#7F7F7F",
+      "max_elevation": "#9467BD",
+      "oracle_se": "#2CA02C"
+    },
+    "dashes": {
+      "ppo_proposed": "solid",
+      "ppo_paper": "dash",
+      "qmix_paper": "dot",
+      "holder": "dashdot",
+      "max_elevation": "longdash",
+      "oracle_se": "solid"
+    },
+    "markers": {
+      "ppo_proposed": "square",
+      "ppo_paper": "diamond",
+      "qmix_paper": "circle",
+      "holder": "x",
+      "max_elevation": "triangle-down",
+      "oracle_se": "triangle-up"
+    }
+  },
+  "data": {
+    "datasets": [20, 40, 60, 80, 100],
+    "rolling_window": 20,
+    "track_ue": "tn0",
+    "events_per_ue_steps": 1000,
+    "cdf_percentile": 5
+  },
+  "plots": {
+    "global_availability": {"enabled": true, "title": "Service availability"},
+    "global_unavailability": {"enabled": true, "title": "Service unavailability"},
+    "global_effective_es": {"enabled": true, "title": "Mean effective spectral efficiency"},
+    "global_cho_success": {"enabled": true, "title": "Conditional handover success rate"},
+    "global_event_rates": {"enabled": true, "title": "Transition event rates"},
+    "global_mobility_overhead": {"enabled": true, "title": "Mobility procedure rates"},
+    "per_ue_cdf": {"enabled": true, "title": "Per UE effective spectral efficiency"},
+    "quality_violin": {"enabled": true, "title": "Distribution across timestamps"},
+    "ue_timeline": {"enabled": false, "title": "UE serving and preparation timeline"}
+  }
+}

@@ -10,6 +10,7 @@ from ray.rllib.algorithms.callbacks import DefaultCallbacks
 
 _BOOLEAN_METRICS = (
     "preparation_changed",
+    "preparation_cancelled",
     "cho_execution_attempt",
     "cho_success",
     "cho_failure",
@@ -27,6 +28,21 @@ _BOOLEAN_METRICS = (
 )
 
 _REWARD_COMPONENTS = (
+    # Current choEnvironment names.
+    "total",
+    "service",
+    "q_before",
+    "q_after",
+    "delta_q",
+    "effective_ho_gain",
+    "ho_gain",
+    "ho_cost",
+    "rescue",
+    "rescue_bonus",
+    "hof_cost",
+    "outage_cost",
+    "invalid_action_cost",
+    # Legacy names kept readable for older experiment results.
     "reward_total",
     "q_serving",
     "q_prepared",
@@ -42,6 +58,15 @@ _REWARD_COMPONENTS = (
     "hof_cost_term",
     "outage_cost_term",
     "invalid_cost_term",
+)
+
+_ACTION_MASK_METRICS = (
+    "action_mask_valid_count",
+    "action_mask_accessible_count",
+    "action_mask_load_blocked_count",
+    "action_mask_load_blocked_fraction",
+    "action_mask_valid_fraction",
+    "action_mask_fallback",
 )
 
 
@@ -67,11 +92,15 @@ class ILCHOMetricsCallbacks(DefaultCallbacks):
         episode.user_data["continuous_action_count"] = 0
         episode.user_data["quantized_action_sum"] = 0.0
         episode.user_data["quantized_action_count"] = 0
+        episode.user_data["action_mask_sums"] = defaultdict(float)
+        episode.user_data["action_mask_counts"] = defaultdict(int)
 
     def on_episode_step(self, *, episode, **kwargs):
         counts = episode.user_data["counts"]
         component_sums: Dict[str, float] = episode.user_data["reward_component_sums"]
         component_counts: Dict[str, int] = episode.user_data["reward_component_counts"]
+        mask_sums: Dict[str, float] = episode.user_data["action_mask_sums"]
+        mask_counts: Dict[str, int] = episode.user_data["action_mask_counts"]
 
         for agent_id in episode.get_agents():
             info = episode.last_info_for(agent_id)
@@ -87,6 +116,11 @@ class ILCHOMetricsCallbacks(DefaultCallbacks):
                     info.get("serving_esbps", 0.0)
                 )
                 episode.user_data["serving_es_count"] += 1
+
+            for key in _ACTION_MASK_METRICS:
+                if key in info:
+                    mask_sums[key] += _as_float(info[key])
+                    mask_counts[key] += 1
 
             reward_components = info.get("reward_components")
             if isinstance(reward_components, dict):
@@ -125,6 +159,14 @@ class ILCHOMetricsCallbacks(DefaultCallbacks):
         )
         attempts = max(counts["cho_execution_attempt"], 1.0)
         episode.custom_metrics["cho_success_rate"] = counts["cho_success"] / attempts
+
+        mask_sums = episode.user_data["action_mask_sums"]
+        mask_counts = episode.user_data["action_mask_counts"]
+        for key in _ACTION_MASK_METRICS:
+            if mask_counts[key] > 0:
+                episode.custom_metrics[f"mask/{key}_mean"] = (
+                    mask_sums[key] / mask_counts[key]
+                )
 
         component_sums = episode.user_data["reward_component_sums"]
         component_counts = episode.user_data["reward_component_counts"]

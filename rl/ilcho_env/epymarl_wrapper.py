@@ -1,7 +1,10 @@
-"""EPyMARL 2.x wrapper for the ILCHO multi-agent environment."""
+"""EPyMARL 2.x wrapper for the paper-replication environment."""
 from __future__ import annotations
 
+import csv
+import json
 from collections import Counter
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
@@ -20,11 +23,12 @@ except (ImportError, ValueError):
                 "episode_limit": self.episode_limit,
             }
 
-from .cases import get_case_profile, make_core_env
+from .paper.config import get_case_profile, make_core_env
 
 
 _EVENT_KEYS = (
     "preparation_changed",
+    "preparation_cancelled",
     "desired_handover",
     "accepted",
     "cho_execution_attempt",
@@ -37,6 +41,9 @@ _EVENT_KEYS = (
     "forced_reconnect_success",
     "forced_reconnect_failure",
     "hof",
+    "hof_target_capacity",
+    "hof_target_no_rvt",
+    "hof_target_inaccessible",
     "outage",
     "invalid_action",
     "no_candidate",
@@ -61,6 +68,8 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
         seed: int = 0,
         map_name: str = "ilcho_ntn",
         key: Optional[str] = None,
+        evaluation_trace_path: Optional[str] = None,
+        evaluation_trace_label: str = "qmix_epymarl",
         **kwargs: Any,
     ) -> None:
         del reward_scalarisation, key  # Accepted for EPyMARL compatibility.
@@ -70,9 +79,22 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
         config = dict(kwargs)
         config["case"] = case
         self.profile = get_case_profile(case)
+        if self.profile.use_continuous_actions:
+            raise ValueError(
+                "ILCHOEPyMARLEnv supports discrete actions only; "
+                "use case='paper', 'proposed', or 'proposed_full'."
+            )
         self.core = make_core_env(config)
         self.map_name = map_name
         self._seed = int(seed)
+        self._evaluation_trace_path = (
+            Path(evaluation_trace_path).expanduser().resolve()
+            if evaluation_trace_path
+            else None
+        )
+        self._evaluation_trace_label = str(evaluation_trace_label)
+        self._trace_rows: List[Dict[str, Any]] = []
+        self._trace_episode = -1
 
         self.agent_names = list(self.core.possible_agents)
         self.n_agents = len(self.agent_names)
@@ -97,7 +119,62 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
         self._service_es_sum = 0.0
         self._service_es_count = 0
         self._last_info = {}
+        self._trace_episode += 1
         return self.get_obs(), self.get_state()
+
+    @staticmethod
+    def _trace_value(value: Any) -> Any:
+        if isinstance(value, (np.integer, np.floating, np.bool_)):
+            return value.item()
+        if isinstance(value, np.ndarray):
+            return json.dumps(value.tolist(), separators=(",", ":"))
+        if isinstance(value, (dict, list, tuple)):
+            return json.dumps(value, separators=(",", ":"), default=str)
+        return value
+
+    def _record_evaluation_trace(
+        self,
+        action_dict: Dict[str, int],
+        rewards: Dict[str, float],
+        infos: Dict[str, Dict[str, Any]],
+    ) -> None:
+        if self._evaluation_trace_path is None:
+            return
+        for agent in self.agent_names:
+            agent_info = dict(infos.get(agent, {}))
+            components = agent_info.pop("reward_components", {})
+            row = {
+                "algorithm": self._evaluation_trace_label,
+                "case": self.profile.name,
+                "episode": self._trace_episode,
+                "agent": agent,
+                "action": int(action_dict[agent]),
+                "reward_returned": float(rewards.get(agent, 0.0)),
+                **{
+                    key: self._trace_value(value)
+                    for key, value in agent_info.items()
+                },
+            }
+            if isinstance(components, dict):
+                row.update(
+                    {
+                        f"reward_component_{key}": self._trace_value(value)
+                        for key, value in components.items()
+                    }
+                )
+            self._trace_rows.append(row)
+
+    def _write_evaluation_trace(self) -> None:
+        if self._evaluation_trace_path is None or not self._trace_rows:
+            return
+        self._evaluation_trace_path.parent.mkdir(parents=True, exist_ok=True)
+        fieldnames = list(
+            dict.fromkeys(key for row in self._trace_rows for key in row)
+        )
+        with self._evaluation_trace_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(self._trace_rows)
 
     @staticmethod
     
@@ -151,6 +228,7 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
         obs, rewards, terminations, truncations, infos = self.core.step(action_dict)
         self._obs_dict = obs
         self._infos = infos
+        self._record_evaluation_trace(action_dict, rewards, infos)
 
         # The core returns the same global reward for every UE.
         reward = float(np.mean(list(rewards.values()))) if rewards else 0.0
@@ -200,6 +278,8 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
                     f"Campo inválido: {key}={value!r}, tipo={type(value).__name__}"
                 )
         self._last_info = info
+        if terminated or truncated:
+            self._write_evaluation_trace()
         return self.get_obs(), reward, terminated, truncated, info
 
     def get_obs(self):
@@ -253,6 +333,7 @@ class ILCHOEPyMARLEnv(MultiAgentEnv):
         return self.core.render()
 
     def close(self):
+        self._write_evaluation_trace()
         return self.core.close()
 
     def save_replay(self):

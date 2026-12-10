@@ -1,0 +1,59 @@
+# Python environments, caches, and local tooling
+.rl_env/
+.epymarl_env/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Third-party source is installed at a pinned revision by the setup script.
+# Local modifications are preserved as a versioned patch under patches/.
+/third_party/
+
+# Precomputed traces are distributed separately because the processed files
+# exceed normal Git hosting limits. Keep only their manifest and instructions.
+/Dataset/raw/
+/Dataset/merged/
+/Dataset/dataframe/*.pkl
+
+# Training, evaluation, and plotting outputs
+/results/
+/training_logs/
+/debug_files/
+ray_results/
+wandb/
+
+# Article and literature-review material are not required to run experiments.
+/ieee_article/
+/paper/
+/reports/
+
+# Superseded local debugging and early sweep helpers
+run_ppo_sweep.sh
+watch_ppo_sweep.sh
+scripts/extract_last_test.py
+scripts/show_debug.py
+req3.txt
+
+# Runtime files
+*.log
+*.pid
+*.status
+*.out
+*.err
+*.zip
+core
+.DS_Store
+
+# LaTeX build products, should a local document be kept outside this subtree.
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.synctex.gz
+*.toc
